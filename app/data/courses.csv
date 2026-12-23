@@ -1,0 +1,11 @@
+course_id,code,name,capacity
+101,CS101,Programming Fundamentals,30
+102,CS102,Object Oriented Programming,35
+103,CS103,Data Structures,40
+104,CS104,Database Systems,25
+105,CS105,Computer Networks,30
+106,CS106,Software Engineering,35
+107,CS107,Artificial Intelligence,20
+108,CS108,Discrete Mathematics,40
+109,CS109,Computer Architecture,25
+230,CS230,Operating Systems Lab,1
