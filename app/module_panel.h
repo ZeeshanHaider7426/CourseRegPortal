@@ -10,9 +10,20 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <unistd.h>
+
+// Every module joins one process group (the extra feature).
+class GroupProcess : public QProcess {
+public:
+    static inline pid_t group = 0;          // 0 = next child becomes leader
+protected:
+    void setupChildProcess() override { setpgid(0, group); }
+};
 
 class ModulePanel : public QWidget {
 public:
+    qint64 pid() const { return process.processId(); }
+    bool running() const { return process.state() != QProcess::NotRunning; }
     void stop() {
         if (process.state() == QProcess::NotRunning) return;
         process.terminate();                       // SIGTERM: module cleans up
@@ -20,7 +31,7 @@ public:
     }
 
 protected:
-    QProcess process;
+    GroupProcess process;
     QVBoxLayout* layout = new QVBoxLayout(this);
     QLabel* state = new QLabel("Starting...");
     QPlainTextEdit* log = new QPlainTextEdit;
@@ -64,5 +75,7 @@ protected:
             if (s == QProcess::NotRunning) state->setText("Stopped");
         });
         process.start(root + "/build/" + program, args);
+        if (process.waitForStarted() && GroupProcess::group == 0)
+            GroupProcess::group = process.processId();
     }
 };

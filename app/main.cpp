@@ -1,7 +1,10 @@
 // Shared main window: one tab per module.
 #include <QApplication>
+#include <QFile>
+#include <QHBoxLayout>
 #include <QMessageBox>
-#include <QTabWidget>
+#include <QPushButton>
+#include <QTextStream>
 #include <QTimer>
 #include <csignal>
 #include <cstdio>
@@ -10,9 +13,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "portal_panel.h"
-#include "allocator_panel.h"
-#include "checker_panel.h"
+#include "supervisor.h"
+#include "theme.h"
 
 static volatile std::sig_atomic_t quitRequested = 0;
 static void onSignal(int) { quitRequested = 1; }
@@ -34,20 +36,90 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     mkdir("/tmp/regportal", 0700);
-    for (const char* name : {"registration_request", "allocation_result",
-                             "clash_result", "allocation_ack"}) {
-        unlink((std::string("/tmp/regportal/") + name + ".fifo").c_str());
-    }
+    app.setStyleSheet(THEME);
 
-    QTabWidget window;
-    auto* checker = new CheckerPanel(root);
-    auto* allocator = new AllocatorPanel(root);
-    auto* portal = new PortalPanel(root);
-    window.addTab(portal, "Student Portal");
-    window.addTab(allocator, "Seat Allocator");
-    window.addTab(checker, "Clash Checker");
+    QWidget window;
+    auto* page = new QVBoxLayout(&window);
+    auto* header = new QLabel("University Course Registration Portal");
+    header->setObjectName("header");
+    page->addWidget(header);
+
+    // Summary cards and session controls.
+    auto* cards = new QHBoxLayout;
+    QLabel* card[3];
+    const char* color[3] = {"green", "red", "orange"};
+    for (int i = 0; i < 3; ++i) {
+        card[i] = new QLabel;
+        card[i]->setObjectName(color[i]);
+        cards->addWidget(card[i]);
+    }
+    page->addLayout(cards);
+    auto* bar = new QHBoxLayout;
+    auto* stop = new QPushButton("■ Stop Session");
+    auto* restart = new QPushButton("⟳ Restart Session");
+    auto* save = new QPushButton("⬇ Export CSV");
+    auto* status = new QLabel;
+    for (auto* b : {stop, restart, save}) bar->addWidget(b);
+    bar->addWidget(status, 1);
+    page->addLayout(bar);
+    auto* tabs = new QTabWidget;
+    page->addWidget(tabs);
+
+    Supervisor session(root, tabs);
+    session.start();
+    QString lastStop;
+    session.onStopped = [&](qint64 ms) {
+        lastStop = QString("Session stopped in %1 ms").arg(ms);
+    };
+
+    auto requests = [&] { return session.portal->findChild<QTableWidget*>(); };
+    auto refresh = [&] {
+        int count[3] = {0, 0, 0};
+        auto* table = requests();
+        for (int r = 0; r < table->rowCount(); ++r) {
+            auto* cell = table->item(r, 2);
+            if (!cell) continue;
+            int kind = cell->text() == "REGISTERED" ? 0
+                     : cell->text().startsWith("CONFLICT") ? 1
+                     : cell->text() == "WAITLISTED" ? 2 : -1;
+            if (kind < 0) continue;
+            ++count[kind];
+            const char* shade[3] = {"#a7f3d0", "#fecdd3", "#fde68a"};
+            cell->setBackground(QColor(shade[kind]));
+        }
+        const char* title[3] = {"Registered", "Conflicts", "Wait-listed"};
+        for (int i = 0; i < 3; ++i)
+            card[i]->setText(QString("%1: %2").arg(title[i]).arg(count[i]));
+        stop->setEnabled(session.active());
+        restart->setEnabled(!session.active());
+        status->setText(session.active()
+            ? QString("● Group %1 | portal %2, allocator %3, checker %4")
+                  .arg(GroupProcess::group).arg(session.portal->pid())
+                  .arg(session.allocator->pid()).arg(session.checker->pid())
+            : "○ " + lastStop);
+    };
+    QTimer view;
+    QObject::connect(&view, &QTimer::timeout, refresh);
+    view.start(200);
+
+    QObject::connect(stop, &QPushButton::clicked, [&] { session.stop(); });
+    QObject::connect(restart, &QPushButton::clicked, [&] { session.start(); });
+    QObject::connect(save, &QPushButton::clicked, [&] {
+        QFile file(root + "/registrations.csv");
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return;
+        QTextStream out(&file);
+        out << "student,course,status\n";
+        auto* table = requests();
+        for (int r = 0; r < table->rowCount(); ++r)
+            out << table->item(r, 0)->text() << ',' << table->item(r, 1)->text()
+                << ',' << table->item(r, 2)->text() << '\n';
+        lastStop = "";
+        QMessageBox::information(&window, "Export", "Saved registrations.csv");
+    });
+
     window.setWindowTitle("University Course Registration Portal");
-    window.resize(820, 560);
+    window.resize(1000, 900);
+    refresh();
     window.show();
 
     std::signal(SIGINT, onSignal);
@@ -57,8 +129,7 @@ int main(int argc, char* argv[]) {
     timer.start(200);
 
     int code = app.exec();
-    portal->stop();      // portal first, then the services it talks to
-    allocator->stop();
-    checker->stop();
+    view.stop();
+    session.shutdown();
     return code;
 }
